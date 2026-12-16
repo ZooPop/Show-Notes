@@ -194,6 +194,10 @@ Show Notes can jump Ableton to a song's arrangement marker (locator) and press P
 * `GET /api/state`: runtime and log
 * `POST /api/action`: dispatch any engine action, e.g. `{"type":"go"}` or `{"type":"goto","number":"12"}`
 
+## Yamaha CL5 control for Claude (cl5-mcp)
+
+The [`cl5-mcp`](cl5-mcp/) folder is a separate MCP server that lets Claude (Claude Desktop or Claude Code) read and control a Yamaha CL5/CL3/CL1 or QL console over the network: faders, fades, mutes, sends, pan, gain, names, mute groups and scene recall, with read-only mode and channel locks for live use. It includes a console simulator for testing. See [cl5-mcp/README.md](cl5-mcp/README.md).
+
 ## Files
 
 ```
