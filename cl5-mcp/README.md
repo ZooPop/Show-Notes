@@ -17,6 +17,10 @@ It talks to the console over its built-in network remote protocol (TCP port **49
             (your laptop)                       (your laptop)                       (on the same LAN)
 ```
 
+## Tested on
+
+* **CL5, firmware V5.91a**: connection, device info, channel names and fader levels, current scene, and the Mix meter stream all confirmed with `check.js`. The console refused input meters, as expected.
+
 ## What you need
 
 * **Node.js 18 or newer** on a computer on the **control network: the same one your iPad uses for StageMix**, not the Dante network.
