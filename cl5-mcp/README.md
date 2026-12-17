@@ -40,6 +40,16 @@ cd cl5-mcp
 npm install
 ```
 
+### Check the connection to your console
+
+On the laptop, plugged into the console's control network:
+
+```sh
+node check.js 192.168.0.128      # your console's IP, from SETUP > NETWORK
+```
+
+It only reads, never changes anything, and goes step by step: does this laptop have an address in the console's range, is the console's remote port reachable, does it answer (model, name, firmware, the first four inputs, current scene), and do the meters work. Each failed step says what to fix.
+
 ### Try it first with no console
 
 The simulator pretends to be a CL5 (with some made-up channel names), so you can test safely:

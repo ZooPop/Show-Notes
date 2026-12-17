@@ -10,6 +10,7 @@
   "scripts": {
     "start": "node index.js",
     "sim": "node sim.js",
+    "check": "node check.js",
     "test": "node --test test/*.test.js"
   },
   "engines": {
