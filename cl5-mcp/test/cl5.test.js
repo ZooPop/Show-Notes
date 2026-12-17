@@ -3,15 +3,15 @@ import assert from 'node:assert/strict';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { startSim } from '../sim.js';
-import { RcpClient, parseReply, tokenize } from '../src/rcp.js';
-import { Mixer, parseLocks, dbToRaw, rawToDb } from '../src/mixer.js';
+import { RcpClient, parseReply, tokenize, parseMeterLine } from '../src/rcp.js';
+import { Mixer, parseLocks, dbToRaw, rawToDb, meterToDb } from '../src/mixer.js';
 import { createServer } from '../src/server.js';
 
 let sim;
 const rigs = [];
 
-async function rig(opts = {}) {
-  const rcp = new RcpClient({ host: '127.0.0.1', port: sim.port, keepAliveMs: 0 });
+async function rig(opts = {}, port = sim.port) {
+  const rcp = new RcpClient({ host: '127.0.0.1', port, keepAliveMs: 0 });
   const mixer = new Mixer(rcp, opts);
   const server = createServer(mixer);
   const [a, b] = InMemoryTransport.createLinkedPair();
@@ -192,4 +192,63 @@ test('unreachable console gives a helpful error', async () => {
   const rcp = new RcpClient({ host: '127.0.0.1', port: 1, keepAliveMs: 0, timeoutMs: 500 });
   await assert.rejects(rcp.get('MIXER:Current/InCh/Fader/Level', 0, 0), /Cannot reach the console/);
   rcp.close();
+});
+
+test('parses meter lines', () => {
+  assert.deepEqual(parseMeterLine('NOTIFY mtr MIXER:Current/Mix/PostOn mtr 7e 72 00'), { address: 'MIXER:Current/Mix/PostOn', values: [126, 114, 0] });
+  assert.deepEqual(parseMeterLine('NOTIFY mtr MIXER:Current/Mix/PostOn 7e 00').values, [126, 0]);
+  assert.equal(parseMeterLine('NOTIFY set MIXER:Current/InCh/Fader/Level 0 0 0'), null);
+  assert.equal(meterToDb(126), 0);
+  assert.equal(meterToDb(108), -18);
+  assert.equal(meterToDb(0), '-inf');
+});
+
+test('mix and matrix meters', async () => {
+  const { call } = await rig();
+  sim.values.set('MIXER:Current/Mix/Fader/On 2 0', 1);
+  const r = await call('cl5_meters', { type: 'mix', seconds: 0.5 });
+  assert.equal(r.error, false, r.text);
+  const [m1, m2, m3, m4] = r.data.channels;
+  assert.equal(r.data.channels.length, 24);
+  assert.equal(m1.name, 'IEM Drm');
+  assert.ok(m1.signal && !m1.clipping && m1.peakDb <= -12 && m1.peakDb >= -16, JSON.stringify(m1));
+  assert.ok(m2.clipping);
+  assert.equal(m3.peakDb <= -18 && m3.signal, true);
+  assert.equal(m4.signal, false);
+  assert.equal(m4.peakDb, '-inf');
+  // post ON: a muted mix reads silence
+  sim.values.set('MIXER:Current/Mix/Fader/On 0 0', 0);
+  const muted = await call('cl5_meters', { type: 'mix', seconds: 0.3, from: 1, to: 1 });
+  assert.equal(muted.data.channels.length, 1);
+  assert.equal(muted.data.channels[0].signal, false);
+  sim.values.set('MIXER:Current/Mix/Fader/On 0 0', 1);
+  const mt = await call('cl5_meters', { type: 'matrix', seconds: 0.3 });
+  assert.equal(mt.data.channels[0].peakDb <= -20, true);
+});
+
+test('meters longer than one console stream are renewed', async () => {
+  const { call } = await rig();
+  const r = await call('cl5_meters', { type: 'matrix', seconds: 6 });
+  assert.equal(r.error, false, r.text);
+  assert.equal(r.data.channels[0].signal, true);
+});
+
+test('input meters: a clear refusal on a CL, readings where the console offers them', async () => {
+  const { call } = await rig();
+  const r = await call('cl5_meters', { type: 'input', seconds: 0.3 });
+  assert.equal(r.error, true);
+  assert.match(r.text, /Mix and Matrix meters only/);
+
+  const sim2 = await startSim({ port: 0, quiet: true, inputMeters: true });
+  try {
+    const { call: call2 } = await rig({}, sim2.port);
+    const ok = await call2('cl5_meters', { type: 'input', seconds: 0.3, from: 1, to: 12 });
+    assert.equal(ok.error, false, ok.text);
+    assert.equal(ok.data.channels[8].name, 'Pastor');
+    assert.equal(ok.data.channels[8].signal, true);
+    assert.equal(ok.data.channels[11].signal, false);
+  } finally {
+    for (const r of rigs.splice(-1)) { await r.client.close(); r.rcp.close(); }
+    await sim2.close();
+  }
 });

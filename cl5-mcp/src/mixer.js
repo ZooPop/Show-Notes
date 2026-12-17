@@ -58,6 +58,25 @@ export function rawToDb(raw) {
 }
 
 /**
+ * Meter sources over the remote protocol. The CL/QL's own parameter list offers
+ * Mix and Matrix meters (post ON). The others are tried in case newer firmware
+ * adds them; the console refuses them if not.
+ */
+export const METERS = {
+  mix:    { addresses: ['MIXER:Current/Mix/PostOn'], point: 'post ON' },
+  matrix: { addresses: ['MIXER:Current/Mtrx/PostOn'], point: 'post ON' },
+  stereo: { addresses: ['MIXER:Current/St/PostOn'], point: 'post ON' },
+  mono:   { addresses: ['MIXER:Current/St/PostOn'], point: 'post ON' },
+  input:  { addresses: ['MIXER:Current/InCh/PreFader', 'MIXER:Current/InCh/PostOn', 'MIXER:Current/InCh/PreHPF'], point: 'channel' },
+  stin:   { addresses: ['MIXER:Current/StInCh/PreFader', 'MIXER:Current/StInCh/PostOn', 'MIXER:Current/StInCh/PreEQ'], point: 'channel' },
+};
+
+/** Meter step (0-127) -> dB below full scale; 126 = 0 dBFS. */
+export function meterToDb(v) {
+  return v === undefined || v <= 0 ? '-inf' : v - 126;
+}
+
+/**
  * Parse a lock list such as "mix:1-8, matrix, stereo, input:47-48".
  * Returns a function (kind, number) -> true when locked.
  */
@@ -196,6 +215,68 @@ export class Mixer {
       for (const r of rows) if (r.name && r.name.toLowerCase().includes(needle)) hits.push({ type: kind, ...r });
     }
     return hits;
+  }
+
+  /**
+   * Watch the meters of one channel type for `seconds` and report, per channel,
+   * the peak and the latest reading in dBFS (0 = clip).
+   */
+  async meters(kind, { seconds = 1, from = 1, to } = {}) {
+    const spec = METERS[kind];
+    if (!spec) throw new RcpError(`${KINDS[kind]?.label ?? kind} has no meters. Meters exist for: ${Object.keys(METERS).join(', ')}.`);
+    this.meterAddress ??= {};
+    let address = this.meterAddress[kind];
+    const intervalMs = 100;
+    const start = async (addr) => { await this.rcp.send(`mtrstart ${addr} ${intervalMs}`); return addr; };
+    if (!address) {
+      const refusals = [];
+      for (const addr of spec.addresses) {
+        try { address = await start(addr); break; } catch (err) { refusals.push(err.message); }
+      }
+      if (!address) {
+        throw new RcpError(`This console does not send ${KINDS[kind].label} meters over its remote protocol ` +
+          `(the CL/QL protocol offers Mix and Matrix meters only). Use mix or matrix meters, or check signal on the desk. Console said: ${refusals[0]}`);
+      }
+      this.meterAddress[kind] = address;
+    }
+
+    const peak = new Map(), last = new Map();
+    let frames = 0;
+    const onMeter = (m) => {
+      if (m.address !== address) return;
+      frames++;
+      m.values.forEach((v, i) => { last.set(i, v); peak.set(i, Math.max(peak.get(i) ?? 0, v)); });
+    };
+    this.rcp.on('meter', onMeter);
+    try {
+      await start(address); // (again, now that we are listening)
+      const ms = Math.max(0.2, Math.min(10, seconds)) * 1000;
+      // The console streams for a few seconds per mtrstart; renew it for longer watches.
+      const renew = setInterval(() => start(address).catch(() => {}), 4000);
+      await sleep(ms);
+      clearInterval(renew);
+    } finally {
+      this.rcp.off('meter', onMeter);
+    }
+    if (!frames) throw new RcpError(`The console accepted the meter request for ${address} but sent no meter data.`);
+
+    // Which meter slots belong to which user-facing channel.
+    const max = kindCount(kind, this.model);
+    to = Math.min(to ?? max, max);
+    const names = await this.list(kind, from, to).catch(() => []);
+    const out = [];
+    for (let n = from; n <= to; n++) {
+      const idx = indexesOf(kind, n, this.model);
+      const pk = Math.max(...idx.map((i) => peak.get(i) ?? 0));
+      const ls = Math.max(...idx.map((i) => last.get(i) ?? 0));
+      const row = names.find((r) => r.number === n) ?? {};
+      out.push({
+        number: n, name: row.name ?? null, on: row.on ?? null,
+        peakDb: meterToDb(pk), nowDb: meterToDb(ls),
+        signal: pk > 126 - 60, clipping: pk >= 126,
+      });
+    }
+    return { type: kind, meterPoint: spec.point, units: 'dBFS (0 = full scale)', seconds, address, channels: out };
   }
 
   // ---- writing ----

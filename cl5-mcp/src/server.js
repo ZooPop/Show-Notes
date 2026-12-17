@@ -20,7 +20,8 @@ export function createServer(mixer, { name = 'cl5' } = {}) {
       'Read before you write: check a channel (cl5_find_channel / cl5_get_channel) before changing it, and refer to channels by their names on the desk when talking to the user. ' +
       'Make the smallest change asked for. Prefer cl5_fade over big jumps on faders that are live. ' +
       'Recalling a scene changes the whole desk: only do it when the user asks for that scene. ' +
-      '"Mute" on the CL means turning the channel\'s ON key off.',
+      '"Mute" on the CL means turning the channel\'s ON key off. ' +
+      'Use cl5_meters to check signal; on a CL only mix and matrix meters are available, so to check a source, meter a mix it feeds.',
   });
 
   const tool = (id, config, fn) => server.registerTool(id, config, async (args) => {
@@ -104,6 +105,20 @@ export function createServer(mixer, { name = 'cl5' } = {}) {
     }
     return out;
   });
+
+  tool('cl5_meters', {
+    title: 'Read meters',
+    description: 'Watch signal levels for a few seconds and report each channel\'s peak and current level in dBFS (0 = clipping, about -18 is a healthy average, -inf is silence), plus signal (above -60) and clipping flags. ' +
+      'The CL/QL remote protocol offers mix and matrix meters (post ON); input meters are tried but most CL firmware refuses them. ' +
+      'To check whether a source is getting through, meter the mix or matrix it is sent to.',
+    inputSchema: {
+      type: z.enum(['mix', 'matrix', 'stereo', 'mono', 'input', 'stin']).describe('Which meters'),
+      seconds: z.number().min(0.2).max(10).default(1).describe('How long to watch; peaks are held over this time'),
+      from: z.number().int().min(1).optional(),
+      to: z.number().int().min(1).optional(),
+    },
+    annotations: READ,
+  }, ({ type, seconds, from, to }) => mixer.meters(type, { seconds, from: from ?? 1, to }));
 
   tool('cl5_get_parameter', {
     title: 'Read any parameter',

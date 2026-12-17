@@ -56,7 +56,17 @@ const PARAMS = {
   'MIXER:Current/MuteMaster/Label/Name': [8, 1, (x) => `MUTE ${x + 1}`],
 };
 
-export function startSim({ port = 49280, host = '127.0.0.1', quiet = false } = {}) {
+// Meter streams the simulator offers. A real CL/QL lists only Mix and Matrix
+// meters; `inputMeters: true` adds input meters to test that path.
+const METER_SOURCES = {
+  'MIXER:Current/Mix/PostOn': { count: 24, on: 'MIXER:Current/Mix/Fader/On', level: (x) => [114, 126, 108][x] ?? 0 },
+  'MIXER:Current/Mtrx/PostOn': { count: 8, on: 'MIXER:Current/Mtrx/Fader/On', level: (x) => (x === 0 ? 106 : 0) },
+};
+const INPUT_METERS = {
+  'MIXER:Current/InCh/PreFader': { count: 72, level: (x) => (x < 9 ? 100 + x : 0) },
+};
+
+export function startSim({ port = 49280, host = '127.0.0.1', quiet = false, inputMeters = false } = {}) {
   const values = new Map();
   const scenes = new Map([[0, ['Initial Data', '']], [1, ['Preshow', 'walk-in music']], [2, ['Service', '']], [3, ['Band', 'full band']]]);
   let current = 1;
@@ -77,6 +87,30 @@ export function startSim({ port = 49280, host = '127.0.0.1', quiet = false } = {
   names.forEach((nm, i) => values.set(`MIXER:Current/InCh/Label/Name ${i} 0`, nm));
   ['IEM Drm', 'IEM Gtr', 'IEM Vox', 'Wedge 1'].forEach((nm, i) => values.set(`MIXER:Current/Mix/Label/Name ${i} 0`, nm));
 
+  const meterSources = inputMeters ? { ...METER_SOURCES, ...INPUT_METERS } : METER_SOURCES;
+  const streams = new Map(); // sock -> Map(address -> timer)
+
+  // Stream meter frames for 5 s after each mtrstart, like the console.
+  function startMeter(sock, addr, interval) {
+    const src = meterSources[addr];
+    const mine = streams.get(sock) ?? new Map();
+    streams.set(sock, mine);
+    clearInterval(mine.get(addr)?.timer);
+    const until = Date.now() + 5000;
+    const timer = setInterval(() => {
+      if (Date.now() > until || sock.destroyed) { clearInterval(timer); return; }
+      const vals = [];
+      for (let x = 0; x < src.count; x++) {
+        let v = src.level(x);
+        if (src.on && read(src.on, x, 0) === 0) v = 0;
+        if (v > 0 && v < 126) v = Math.max(1, v - Math.floor(Math.random() * 4));
+        vals.push(v.toString(16).padStart(2, '0'));
+      }
+      sock.write(`NOTIFY mtr ${addr} mtr ${vals.join(' ')}\n`);
+    }, Math.max(40, interval));
+    mine.set(addr, { timer });
+  }
+
   function handle(line, sock) {
     const t = tokenize(line);
     const cmd = t[0]?.text;
@@ -94,6 +128,11 @@ export function startSim({ port = 49280, host = '127.0.0.1', quiet = false } = {
       const reply = `${addr} ${x} ${y} ${fmt(addr, v)}${display(addr, v)}`;
       for (const c of clients) if (c !== sock) c.write(`NOTIFY set ${reply}\n`);
       return `OK set ${reply}`;
+    }
+    if (cmd === 'mtrstart') {
+      if (!meterSources[addr]) return `ERROR mtrstart ${addr} UnknownAddress`;
+      startMeter(sock, addr, Number(t[2]?.text) || 100);
+      return `OKM mtrstart ${addr} ${t[2]?.text ?? ''}`.trim();
     }
     if (cmd === 'sscurrent_ex') return `OK sscurrent_ex MIXER:Lib/Scene ${current}`;
     if (cmd === 'ssrecall_ex') {
@@ -129,12 +168,17 @@ export function startSim({ port = 49280, host = '127.0.0.1', quiet = false } = {
         buf = buf.slice(nl + 1);
         if (!line) continue;
         const reply = handle(line, sock);
-        if (!/^(get|devstatus|scpmode)/.test(line)) say(`> ${line}\n< ${reply}`);
+        if (!/^(get|devstatus|scpmode|mtrstart)/.test(line)) say(`> ${line}\n< ${reply}`);
         sock.write(reply + '\n');
       }
     });
-    sock.on('close', () => clients.delete(sock));
-    sock.on('error', () => clients.delete(sock));
+    const gone = () => {
+      clients.delete(sock);
+      for (const { timer } of streams.get(sock)?.values() ?? []) clearInterval(timer);
+      streams.delete(sock);
+    };
+    sock.on('close', gone);
+    sock.on('error', gone);
   });
 
   return new Promise((resolve) => server.listen(port, host, () => {
@@ -151,6 +195,6 @@ export function startSim({ port = 49280, host = '127.0.0.1', quiet = false } = {
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const port = Number(process.env.CL5_PORT) || 49280;
   const host = process.env.SIM_HOST || '127.0.0.1';
-  const sim = await startSim({ port, host });
+  const sim = await startSim({ port, host, inputMeters: /^(1|true|yes)$/i.test(process.env.SIM_INPUT_METERS ?? '') });
   console.log(`CL5 simulator listening on ${host}:${sim.port}. Point CL5_HOST at ${host === '0.0.0.0' ? 'this computer' : host}.`);
 }

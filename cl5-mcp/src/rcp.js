@@ -6,6 +6,9 @@
 //   set MIXER:Current/InCh/Fader/Level 0 0 -1000   ->  OK set MIXER:Current/InCh/Fader/Level 0 0 -1000 "-10.00"
 //   get MIXER:Current/InCh/Label/Name 4 0          ->  OK get MIXER:Current/InCh/Label/Name 4 0 "Vox"
 //   ssrecall_ex MIXER:Lib/Scene 12                 ->  OK ssrecall_ex MIXER:Lib/Scene 12
+//   mtrstart MIXER:Current/Mix/PostOn 100          ->  OKM mtrstart MIXER:Current/Mix/PostOn 100
+//                                                      then every 100 ms, for a few seconds:
+//                                                      NOTIFY mtr MIXER:Current/Mix/PostOn mtr 7e 5a 00 ...
 
 import net from 'node:net';
 import { EventEmitter } from 'node:events';
@@ -116,14 +119,16 @@ export class RcpClient extends EventEmitter {
   onLine(line) {
     const status = line.split(' ', 1)[0];
     if (status === 'NOTIFY') {
-      this.emit('notify', parseReply(line));
+      const m = parseMeterLine(line);
+      if (m) this.emit('meter', m);
+      else this.emit('notify', parseReply(line));
       return;
     }
-    if (status === 'OKM') return; // meter data; not used
     const cmd = this.inflight.shift();
     if (!cmd) { this.log(`unexpected reply: ${line}`); return; }
     clearTimeout(cmd.timer);
-    if (status === 'OK') cmd.resolve(parseReply(line));
+    // OKM is the reply to mtrstart (meters); the meter data itself arrives as NOTIFY mtr lines.
+    if (status === 'OK' || status === 'OKM') cmd.resolve(parseReply(line));
     else cmd.reject(new RcpError(`Console refused "${cmd.text}": ${line}`));
     this.pump();
   }
@@ -171,6 +176,18 @@ export class RcpClient extends EventEmitter {
     this.socket?.destroy();
     this.socket = null;
   }
+}
+
+/**
+ * Meter values from a "NOTIFY mtr <address> [label] <hex> <hex> ..." line, one per channel.
+ * Each is 0-127; 126 is 0 dB (full scale) and each step is 1 dB.
+ */
+export function parseMeterLine(line) {
+  const t = tokenize(line);
+  if (t[0]?.text !== 'NOTIFY' || t[1]?.text !== 'mtr') return null;
+  const vals = t.slice(3).map((x) => x.text);
+  if (vals.length && !/^[0-9a-f]+$/i.test(vals[0])) vals.shift(); // a label before the data
+  return { address: t[2].text, values: vals.map((h) => parseInt(h, 16)).filter((v) => !Number.isNaN(v)) };
 }
 
 /**

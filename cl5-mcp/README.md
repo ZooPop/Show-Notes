@@ -6,6 +6,7 @@ An [MCP](https://modelcontextprotocol.io) server that gives Claude (Claude Deskt
 * "Bring the pastor's mic up to -5 over 3 seconds."
 * "Mute the choir mics." / "Unmute Vox 2."
 * "Give the drummer more bass in their IEMs: bass DI to mix 1, up 3 dB."
+* "Is anything coming through the drummer's IEM mix? Is anything clipping?"
 * "Recall scene 12."
 * "Rename input 14 to Sax."
 
@@ -18,8 +19,19 @@ It talks to the console over its built-in network remote protocol (TCP port **49
 
 ## What you need
 
-* **Node.js 18 or newer** on a computer that is on the **same network as the CL5's NETWORK port** (the RJ-45 used for CL Editor / StageMix, not the Dante ports).
+* **Node.js 18 or newer** on a computer on the **control network: the same one your iPad uses for StageMix**, not the Dante network.
 * The console's IP address: on the CL5, **SETUP → NETWORK**. If CL Editor or StageMix can reach it from this computer, so can this.
+
+### Which network? Control, not Dante
+
+The CL5 has two separate kinds of network port on the back:
+
+| Port | Carries | Used by |
+|---|---|---|
+| **NETWORK** (single RJ-45) | Control | StageMix on the iPad (usually through a Wi-Fi access point plugged in here), CL Editor, Companion, **this** |
+| **Dante PRIMARY / SECONDARY** | Audio | Rio stage boxes, Dante Virtual Soundcard, recording |
+
+So plug the laptop into the same switch or Wi-Fi access point the iPad uses, or join the same Wi-Fi. The laptop needs an IP address in the same range as the console (for example console `192.168.0.128`, laptop `192.168.0.50`, mask `255.255.255.0`). If StageMix on the iPad works, that Wi-Fi is the one to join.
 
 ## Install
 
@@ -91,6 +103,7 @@ Then in Claude Code, ask "check the CL5 status" to confirm it connects.
 | `cl5_get_channel` | One channel in detail: name, ON, fader, pan, head amp gain, colour |
 | `cl5_get_sends` | A channel's sends to every mix or matrix |
 | `cl5_get_mute_groups` | Mute groups 1-8 |
+| `cl5_meters` | Signal levels: peak and current dBFS per channel over a few seconds, with signal and clipping flags |
 | `cl5_get_scene`, `cl5_list_scenes` | Current scene; stored scene titles |
 | `cl5_get_parameter` | Read any parameter by address |
 | `cl5_set_fader`, `cl5_fade` | Set a fader, or move it smoothly over time |
@@ -102,6 +115,12 @@ Then in Claude Code, ask "check the CL5 status" to confirm it connects.
 | `cl5_set_parameter` | Set any parameter by address (only with `CL5_ALLOW_RAW=1`) |
 
 Channel types: `input` (1-72), `stin` (ST IN: 1L = 1, 1R = 2 … 8R = 16), `mix` (1-24), `matrix` (1-8), `stereo`, `mono`, `dca` (1-16). Levels are in dB, or `"-inf"`.
+
+### Meters
+
+Meter readings are in **dBFS**: 0 is clipping, around -18 is a healthy average level, `-inf` is silence. `cl5_meters` watches for a moment (1 second by default, up to 10) and reports each channel's peak and latest reading, with `signal` (peak above -60) and `clipping` flags.
+
+**Limit of the CL remote protocol:** the CL/QL only sends **Mix and Matrix meters** (post ON) over the network. Input channel meters are not offered; Claude tries them and, if the console refuses, says so. To check whether a source is getting through, send it to a mix and meter that mix, or look at the desk. Stereo and Mono meters are tried the same way.
 
 Raw addresses follow Yamaha's CL/QL remote protocol, such as `MIXER:Current/InCh/Dyna2/Threshold` (x = channel index from 0, value in tenths of a dB for thresholds). The full list is in the CL/QL parameter file of the Bitfocus [companion-module-yamaha-rcp](https://github.com/bitfocus/companion-module-yamaha-rcp/tree/main/schemas).
 
